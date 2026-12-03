@@ -134,10 +134,10 @@ async function init(){
  {try{const r=localStorage.getItem('tarefas');if(r){S=Object.assign({},DEF,JSON.parse(r));S.cfg=Object.assign({},DEF.cfg,S.cfg)}}catch(e){}}
  if(S.cfg.logoV!=2){S.cfg.logo=null;S.cfg.logoV=2}
  if(S.cd){const lim=addD(today(),-60);Object.keys(S.cd).forEach(k=>{if(k<lim)delete S.cd[k]})}
- render();setInterval(tick,30000);tick();ntSoon();setInterval(ntSoon,30*60e3);document.addEventListener('visibilitychange',()=>{if(!document.hidden)ntSoon()})}
+ render();setInterval(tick,30000);tick();ntSoon();setInterval(ntSoon,30*60e3);sySoon(800);setInterval(()=>{if(!document.hidden)sySoon(100)},60e3);document.addEventListener('visibilitychange',()=>{if(!document.hidden){ntSoon();sySoon(300)}});window.addEventListener('online',()=>sySoon(500))}
 let wq=Promise.resolve(),wErr=0;
-function persist(){try{localStorage.setItem('tarefas',JSON.stringify(S))}catch(e){note('Não consegui salvar neste navegador (armazenamento bloqueado ou aba privada).')}}
-function save(){persist();render();ntSoon();if(!dbDoc)return;const snap=JSON.parse(JSON.stringify(S));
+function persist(){try{stamp();localStorage.setItem('tarefas',JSON.stringify(S))}catch(e){note('Não consegui salvar neste navegador (armazenamento bloqueado ou aba privada).')}}
+function save(){persist();render();ntSoon();sySoon();if(!dbDoc)return;const snap=JSON.parse(JSON.stringify(S));
  wq=wq.then(async()=>{for(let i=0;i<2;i++){try{await dbDoc.set(snap);wErr=0;return}catch(e){const c=e&&e.code;if(c=='unavailable'&&i==0)continue;if(!wErr++)note(c=='invalid_argument'||c=='permission_denied'?'Sem permissão para salvar na nuvem. Alterações ficam só neste aparelho.':'Não consegui salvar na nuvem agora ('+(c||'erro')+'). Fica salvo neste aparelho.');return}}})}
 let pph=[],phT=null;
 function shrink(f,cb){const rd=new FileReader();rd.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,900/Math.max(im.width,im.height)),w=Math.round(im.width*k),h=Math.round(im.height*k),cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(im,0,0,w,h);cb(cv.toDataURL('image/jpeg',.65))};im.onerror=()=>note('Não consegui ler essa foto.');im.src=rd.result};rd.onerror=()=>note('Não consegui abrir essa foto.');rd.readAsDataURL(f)}
@@ -192,6 +192,56 @@ function parse(txt){
  if(!date)msg+='\nPara ser avisado, diga o prazo (ex.: amanhã às 10h).';
  return msg}
 
+
+const SY_URL='https://jsonblob.com/api/jsonBlob/';
+const b64e=u=>{let t='';for(let i=0;i<u.length;i+=8192)t+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(t)};
+const b64d=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+const b64u=u=>b64e(u).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const b64ud=t=>b64d(t.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-t.length%4)%4));
+const hashT=t=>{const r=Object.assign({},t);delete r.u;delete r.img;const x=JSON.stringify(r);let h=5381;for(let i=0;i<x.length;i++)h=((h<<5)+h+x.charCodeAt(i))|0;return h+':'+x.length};
+const canon=o=>Array.isArray(o)?'['+o.map(canon).join(',')+']':o&&typeof o=='object'?'{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+canon(o[k])).join(',')+'}':JSON.stringify(o===undefined?null:o);
+function stamp(){S.h=S.h||{};S.del=S.del||{};const now=Date.now(),ids={};
+ S.tasks.forEach(t=>{ids[t.id]=1;const h=hashT(t);if(S.h[t.id]!==h){t.u=now;S.h[t.id]=h}else if(!t.u)t.u=now});
+ Object.keys(S.h).forEach(k=>{if(!ids[k]){S.del[k]=now;delete S.h[k]}});
+ const lim=now-90*864e5;Object.keys(S.del).forEach(k=>{if(S.del[k]<lim)delete S.del[k]})}
+async function syKey(k){return crypto.subtle.importKey('raw',b64ud(k),'AES-GCM',false,['encrypt','decrypt'])}
+async function syEnc(o,k){const iv=crypto.getRandomValues(new Uint8Array(12)),ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(JSON.stringify(o)));return {v:1,iv:b64e(iv),ct:b64e(new Uint8Array(ct))}}
+async function syDec(j,k){const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64d(j.iv)},k,b64d(j.ct));return JSON.parse(new TextDecoder().decode(pt))}
+function syPayload(){const nt=ntc();return {tasks:S.tasks.map(t=>{const r=Object.assign({},t);delete r.img;return r}).sort((a,b)=>a.id<b.id?-1:1),del:S.del||{},done:S.done||{},cd:S.cd||{},fl:S.cfg.fl||[],nt:{topic:nt.topic||'',on:!!nt.on,brief:nt.brief,dprev:nt.dprev}}}
+function syMerge(r){S.del=S.del||{};S.h=S.h||{};
+ Object.keys(r.del||{}).forEach(k=>{if((S.del[k]||0)<r.del[k])S.del[k]=r.del[k]});
+ (r.tasks||[]).forEach(rt=>{const l=S.tasks.find(x=>x.id==rt.id),d=S.del[rt.id]||0;
+  if(d&&d>=(rt.u||0))return;
+  if(!l){const n=Object.assign({img:[]},rt);S.tasks.push(n);S.h[n.id]=hashT(n)}
+  else if((rt.u||0)>(l.u||0)){const img=l.img||[];Object.keys(l).forEach(k=>delete l[k]);Object.assign(l,rt,{img});S.h[l.id]=hashT(l)}});
+ S.tasks=S.tasks.filter(t=>{const d=S.del[t.id];if(d&&d>=(t.u||0)){delete S.h[t.id];return false}return true});
+ S.done=Object.assign({},r.done||{},S.done||{});
+ S.cd=S.cd||{};Object.keys(r.cd||{}).forEach(k=>{S.cd[k]=Object.assign({},r.cd[k],S.cd[k]||{})});
+ S.cfg.fl=S.cfg.fl||[];(r.fl||[]).forEach(f=>{if(!S.cfg.fl.some(x=>x.id==f.id))S.cfg.fl.push(f)});
+ const n=ntc();if(r.nt&&r.nt.topic&&!n.topic){n.topic=r.nt.topic;n.on=!!r.nt.on;n.brief=r.nt.brief;n.dprev=r.nt.dprev}}
+function syErr(e){if(e&&e.status==404)return 'Código não encontrado no servidor (apagado ou digitado errado).';if(e&&e.name=='OperationError')return 'Código incorreto (chave não confere).';if(e&&e.status)return 'O servidor respondeu erro '+e.status+'.';return 'Sem conexão ou rede bloqueada (a rede da empresa pode bloquear o jsonblob.com).'}
+const syCode=()=>S.sync&&S.sync.id?S.sync.id+'.'+S.sync.key:'';
+async function syGet(id,k){const r=await fetch(SY_URL+id,{headers:{Accept:'application/json'},cache:'no-store'});if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}return syDec(await r.json(),k)}
+async function syPut(id,k,o){const r=await fetch(SY_URL+id,{method:'PUT',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(await syEnc(o,k))});if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}}
+let syBusy=false,syAgain=false,syTimer=null;
+function sySoon(ms){if(!S.sync||!S.sync.id)return;clearTimeout(syTimer);syTimer=setTimeout(sySync,ms||2500)}
+async function sySync(){const y=S.sync;if(!y||!y.id)return;if(syBusy){syAgain=true;return}syBusy=true;
+ try{const k=await syKey(y.key);stamp();const before=canon(syPayload());const remote=await syGet(y.id,k);syMerge(remote);stamp();const out=syPayload(),c=canon(out);
+  if(c!==canon(remote))await syPut(y.id,k,out);
+  y.at=Date.now();y.err=null;persist();
+  if(c!==before){const a=document.activeElement;if(!(a&&a.matches&&a.matches('input,textarea,select'))&&$('#md').hidden)render();ntSoon()}else if(view=='cfg'&&!(document.activeElement&&document.activeElement.matches('input,textarea,select'))&&$('#md').hidden)render()}
+ catch(e){y.err=syErr(e);persist()}
+ syBusy=false;if(syAgain){syAgain=false;sySoon(1500)}}
+async function syCreate(){try{const key=b64u(crypto.getRandomValues(new Uint8Array(32)));stamp();const k=await syKey(key);const r=await fetch(SY_URL,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(await syEnc(syPayload(),k))});if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}
+  const loc=r.headers.get('Location')||r.headers.get('X-jsonblob')||'',id=loc.split('/').pop();if(!id)throw new Error('sem id');
+  S.sync={id,key,at:Date.now(),err:null};save();note('Sincronização criada. Agora copie o código e use no outro aparelho.')}catch(e){note(syErr(e))}}
+async function syJoin(code){code=String(code||'').trim().replace(/\s+/g,'');const [id,key]=code.split('.');if(!id||!key){note('Código inválido.');return false}
+ try{const k=await syKey(key);const remote=await syGet(id,k);S.sync={id,key,at:null,err:null};stamp();syMerge(remote);stamp();await syPut(id,k,syPayload());S.sync.at=Date.now();save();note('Aparelho conectado. Suas tarefas foram unidas.');return true}catch(e){S.sync=null;persist();note(syErr(e));return false}}
+async function syJoinDlg(){const v=await dlg('Conectar a outro aparelho',[{l:'Cole o código de sincronização',v:''}],'Conectar','O que já existe neste aparelho é unido com o do outro; nada é apagado.',x=>x[0].trim()?'':'Cole o código.');if(v)await syJoin(v[0])}
+async function syOff(){if(!await dlg('Desligar sincronização neste aparelho?',[],'Desligar','Os dados continuam aqui e no outro aparelho, mas deixam de se atualizar entre si. Para reconectar você precisa do código.'))return;S.sync=null;save();note('Sincronização desligada neste aparelho.')}
+function syCard(){const y=S.sync;
+ if(!y||!y.id)return `<div class="card"><h2>🔄 Sincronizar celular e computador</h2><div class="mu">Crie a tarefa no celular e ela aparece no PC (e o contrário). Grátis, sem cadastro. Os dados vão <b>criptografados</b> com uma chave que só os seus aparelhos têm.</div><ol class="stp"><li>No aparelho principal (onde estão suas tarefas): toque em <b>Ativar sincronização</b>.</li><li>Copie o código que aparecer e mande para você mesmo (WhatsApp, e-mail).</li><li>No outro aparelho: <b>Já tenho um código</b> e cole.</li></ol><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="p" onclick="syCreate()">Ativar sincronização</button><button onclick="syJoinDlg()">Já tenho um código</button></div></div>`;
+ return `<div class="card"><h2>🔄 Sincronização ligada</h2><div class="mu">Código deste grupo de aparelhos (guarde como senha; quem tiver pode ler e alterar suas tarefas):</div><div class="code" style="user-select:all">${esc(syCode())}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0"><button onclick="copyTxt(syCode(),'Código copiado.')">Copiar código</button><button class="p" onclick="note('Sincronizando…');sySync().then(()=>note(S.sync&&S.sync.err?S.sync.err:'Sincronizado.'))">Sincronizar agora</button><button onclick="syOff()">Desligar neste aparelho</button></div><div class="mu">Última sincronização: ${y.at?new Date(y.at).toLocaleString('pt-BR'):'ainda não'}${y.err?` · <span class="warn">⚠ ${esc(y.err)}</span>`:''}</div><div class="mu" style="margin-top:6px">Sincroniza tarefas, anotações, concluídas, folgas e o código dos avisos. Atualiza sozinho a cada minuto com o app aberto. Fotos anexadas e o histórico (CSV) ficam só no aparelho onde foram feitos.</div></div>`}
 const NT_MAX=71*3600e3;
 function ntc(){const n=S.cfg.nt=S.cfg.nt||{};if(n.srv==null)n.srv='https://ntfy.sh';if(n.brief==null)n.brief=true;if(n.dprev==null)n.dprev=true;return n}
 const ntOn=()=>{const n=ntc();return !!(n.on&&n.topic)};
@@ -305,7 +355,7 @@ function cfgHtml(){const c=S.cfg,e=jd,v=e||c;
  const fl=(c.fl||[]).slice().sort((a,b)=>a.a.localeCompare(b.a));
  return `<div class="card"><div class="ch"><h2>Jornada e dias trabalhados</h2>${e?`<span><button onclick="edJ(0)">Cancelar</button> <button class="p" onclick="edJ(1)">Confirmar</button></span>`:`<button onclick="edJ()">Editar</button>`}</div>${e?`<div class="fl2"><label>Seu nome<input type="text" value="${esc(e.nome)}" oninput="jd.nome=this.value"></label><label>Início<input type="time" value="${e.ini}" oninput="jd.ini=this.value"></label><label>Fim<input type="time" value="${e.fim}" oninput="jd.fim=this.value"></label></div>`:`<div class="mu">${esc(c.nome||'')} · expediente ${c.ini}–${c.fim}</div>`}<div class="chips">${chips}</div><div class="mu">${e?'Marque os dias em que você trabalha (inclusive sábado ou domingo) e toque em Confirmar para salvar.':'Dias em azul são dias de trabalho. Toque em Editar para mudar.'}</div></div>
 <div class="card"><div class="ch"><h2>Folgas</h2><button class="p" onclick="fEd()">+ Adicionar folga</button></div>${fl.map(f=>`<div class="row"><div class="g">${fDesc(f)}${f.m?`<div class="mu">${esc(f.m)}</div>`:''}</div><button onclick="fEd('${f.id}')">Editar</button><button onclick="fDel('${f.id}')">Remover</button></div>`).join('')||'<div class="mu">Nenhuma folga cadastrada.</div>'}<div class="mu" style="margin-top:8px">Nas folgas não há avisos nem cobranças.</div></div>
-${ntCard()}
+${syCard()}${ntCard()}
 <div class="card"><h2>Foto de fundo do app</h2><div class="mu">A foto do porto com o contêiner já vem como fundo de todo o app. Envie outra imagem para trocar.</div><div style="margin-top:8px"><input type="file" id="bf" accept="image/*" onchange="bgUp(this)"> <button onclick="S.cfg.bg=null;save()">Foto padrão</button> <button onclick="S.cfg.bg='none';save()">Sem foto</button></div></div>
 <div class="card"><h2>Logotipo</h2><div class="mu">A logo oficial da Kuehne+Nagel já vem no topo do app. Só envie outro arquivo se quiser trocar.</div><div style="margin-top:8px"><input type="file" id="lf" accept="image/*" onchange="logoUp(this)"> ${c.logo?'<button onclick="S.cfg.logo=null;save()">Voltar à logo da K+N</button>':''}</div></div>
 <div class="card"><h2>Seus dados</h2><div class="mu">Tudo fica salvo só neste navegador. Para levar para outro aparelho ou guardar cópia, exporte e importe aqui. O histórico de tudo que você concluiu fica guardado e sai no CSV. O backup inclui o código dos avisos: guarde o arquivo com cuidado.</div><div style="margin-top:8px"><button onclick="bkE()">Exportar backup</button> <button onclick="csvE()">Exportar histórico (CSV)</button> <input type="file" id="bk" accept=".json,application/json" onchange="bkI(this)"></div></div>`}
